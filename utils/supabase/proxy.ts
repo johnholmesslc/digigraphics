@@ -6,16 +6,24 @@ export async function updateSession(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-pathname", request.nextUrl.pathname);
 
+  // Default response (no auth)
   let supabaseResponse = NextResponse.next({
     request: {
       headers: requestHeaders,
     },
   });
 
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
+  // Check if environment variables are present
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+  if (!supabaseUrl || !supabaseKey) {
+    console.warn("Supabase environment variables are missing. Bypassing auth proxy.");
+    return supabaseResponse;
+  }
+
+  try {
+    const supabase = createServerClient(supabaseUrl, supabaseKey, {
       cookies: {
         getAll() {
           return request.cookies.getAll();
@@ -34,30 +42,30 @@ export async function updateSession(request: NextRequest) {
           );
         },
       },
+    });
+
+    // Refresh the session
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    // Protect /admin routes (except /admin/login)
+    const isAdminRoute = request.nextUrl.pathname.startsWith("/admin");
+    const isLoginPage = request.nextUrl.pathname === "/admin/login";
+
+    if (isAdminRoute && !isLoginPage && !user) {
+      const url = request.nextUrl.clone();
+      url.pathname = "/admin/login";
+      return NextResponse.redirect(url);
     }
-  );
 
-  // Refresh the session — this is critical for keeping tokens valid.
-  // IMPORTANT: Use getUser() not getSession() for security (validates JWT server-side).
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  // Protect /admin routes (except /admin/login)
-  const isAdminRoute = request.nextUrl.pathname.startsWith("/admin");
-  const isLoginPage = request.nextUrl.pathname === "/admin/login";
-
-  if (isAdminRoute && !isLoginPage && !user) {
-    const url = request.nextUrl.clone();
-    url.pathname = "/admin/login";
-    return NextResponse.redirect(url);
-  }
-
-  // If already logged in and visiting /admin/login, redirect to dashboard
-  if (isLoginPage && user) {
-    const url = request.nextUrl.clone();
-    url.pathname = "/admin/dashboard";
-    return NextResponse.redirect(url);
+    if (isLoginPage && user) {
+      const url = request.nextUrl.clone();
+      url.pathname = "/admin/dashboard";
+      return NextResponse.redirect(url);
+    }
+  } catch (e) {
+    console.error("Auth proxy error:", e);
   }
 
   return supabaseResponse;
